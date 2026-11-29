@@ -13,7 +13,7 @@ from roboauto.utils import \
     input_ask, file_json_write
 from roboauto.order_local import order_robot_get_last_order_id, order_dic_from_robot_dir
 from roboauto.requests_api import \
-    response_is_error, requests_api_chat_post, requests_api_chat
+    response_is_error, requests_api_chat_post, requests_api_chat, requests_api_order
 from roboauto.robot import \
     robot_save_peer_gpg_public_key, robot_get_current_fingerprint, \
     robot_get_peer_fingerprint, robot_input_from_argv, robot_var_from_dic
@@ -245,8 +245,26 @@ def robot_send_chat_message(robot_dic, message):
     # Also publish via NIP-17 so v0.8.8+ buyers in Nostr/garageKey mode receive the message.
     # The PGP message was already delivered above; a Nostr failure is non-fatal but reported.
     order_dic = order_dic_from_robot_dir(robot_dir, order_id, error_print=False)
-    if order_dic is not None and order_dic is not False:
-        order_response_json = order_dic.get("order_response_json", {})
+    order_response_json = {}
+    if order_dic not in (None, False):
+        order_response_json = order_dic.get("order_response_json", {}) or {}
+
+    # If nostr pubkeys are absent in the saved file (e.g. taker just joined and the
+    # local snapshot predates their bond), do one fresh fetch from the coordinator API.
+    if not (order_response_json.get("maker_nostr_pubkey") and
+            order_response_json.get("taker_nostr_pubkey")):
+        fresh_resp = requests_api_order(token_base91, order_id, robot_url, robot_name)
+        if not response_is_error(fresh_resp):
+            fresh_json = json_loads(fresh_resp.text)
+            if fresh_json is not False:
+                order_response_json = fresh_json
+
+    if not (order_response_json.get("maker_nostr_pubkey") and
+            order_response_json.get("taker_nostr_pubkey")):
+        print_war(
+            f"{robot_name} {order_id} nostr pubkeys unavailable after refetch; Nostr send skipped"
+        )
+    else:
         nostr_result = nostr_send_chat_message(
             token, order_response_json, coordinator, order_id, message
         )

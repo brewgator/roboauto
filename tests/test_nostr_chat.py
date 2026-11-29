@@ -9,10 +9,12 @@ Tests cover:
   - Missing nostr pubkeys (pre-v0.8.8 coordinator): returns None
   - Tor not configured: returns False before attempting network
   - Relay URL format: matches the ws://<host>/relay pattern used by coordinator_relays_get
+  - Stale order data: saved order missing taker pubkey → refetch → Nostr send proceeds
 """
 
+import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 from nostr_sdk import Keys, PublicKey, SecretKey, Tag, nip17_make_private_msg, UnwrappedGift
 
@@ -207,6 +209,92 @@ class TestNostrSendChatMessageLogic(unittest.TestCase):
 
         self.assertTrue(mock_run.called)
         self.assertTrue(result)
+
+
+class TestRefetchStaleOrder(unittest.TestCase):
+    """Saved order missing taker_nostr_pubkey → refetch from API → Nostr send proceeds."""
+
+    def setUp(self):
+        self._saved = {k: roboauto_options.get(k) for k in
+                       ("tor_host", "tor_port", "requests_timeout", "federation")}
+        roboauto_options["tor_host"] = "127.0.0.1"
+        roboauto_options["tor_port"] = 9050
+        roboauto_options["requests_timeout"] = 10
+        roboauto_options["federation"] = {
+            "testcoord": {"url": "http://testcoord.i2p", "nostr_pubkey": "aa" * 32}
+        }
+
+    def tearDown(self):
+        roboauto_options.update(self._saved)
+
+    def _make_full_order(self, is_maker=True):
+        """Return (token, complete order_response_json) with both nostr pubkeys present."""
+        token = Keys.generate().secret_key().to_hex()
+        derived = Keys(SecretKey.parse(sha512_sha256(token))).public_key().to_hex()
+        peer = Keys.generate().public_key().to_hex()
+        order = {
+            "is_maker": is_maker,
+            "maker_nostr_pubkey": derived if is_maker else peer,
+            "taker_nostr_pubkey": peer if is_maker else derived,
+        }
+        return token, order
+
+    def test_refetch_supplies_missing_taker_pubkey(self):
+        """When saved order has no taker_nostr_pubkey, a fresh API fetch fills it in
+        and nostr_send_chat_message proceeds (asyncio.run is mocked to avoid a live relay)."""
+        from roboauto.chat import robot_send_chat_message
+        from roboauto.utils import json_loads as real_json_loads
+
+        token, full_order = self._make_full_order(is_maker=True)
+
+        stale_order_dic = {
+            "order_response_json": {
+                "is_maker": True,
+                "maker_nostr_pubkey": full_order["maker_nostr_pubkey"],
+                "taker_nostr_pubkey": "",  # ← taker hasn't bonded in saved snapshot
+            }
+        }
+
+        fresh_resp = MagicMock()
+        fresh_resp.text = json.dumps(full_order)
+
+        robot_dic = {
+            "name": "testrobot",
+            "state": "active",
+            "dir": "/fake/dir",
+            "token": token,
+            "coordinator": "testcoord",
+        }
+
+        # json_loads is called twice in the happy path:
+        #   call 1: parse chat-post API response  → return {}
+        #   call 2: parse fresh order API response → return full_order via real parser
+        call_n = [0]
+        def selective_json_loads(s):
+            call_n[0] += 1
+            return {} if call_n[0] == 1 else real_json_loads(s)
+
+        with patch("roboauto.chat.order_dic_from_robot_dir", return_value=stale_order_dic), \
+             patch("roboauto.chat.order_robot_get_last_order_id", return_value="42"), \
+             patch("roboauto.chat.robot_get_current_fingerprint", return_value="FAKEPRINT"), \
+             patch("roboauto.chat.robot_get_peer_fingerprint", return_value="PEERPRINT"), \
+             patch("roboauto.chat.gpg_encrypt_sign_message",
+                   return_value="-----BEGIN PGP MESSAGE-----\nfake\n-----END PGP MESSAGE-----"), \
+             patch("roboauto.chat.string_to_multiline_format", side_effect=lambda x: x), \
+             patch("roboauto.chat.requests_api_chat_post", return_value=MagicMock()), \
+             patch("roboauto.chat.response_is_error", return_value=False), \
+             patch("roboauto.chat.json_loads", side_effect=selective_json_loads), \
+             patch("roboauto.chat.requests_api_order", return_value=fresh_resp) as mock_refetch, \
+             patch("roboauto.nostr.asyncio.run", return_value=True) as mock_nostr_run:
+
+            result = robot_send_chat_message(robot_dic, "send payment details")
+
+        # Verify the refetch was triggered by the missing taker pubkey.
+        mock_refetch.assert_called_once()
+        # Verify nostr_send_chat_message got past all guards and attempted to publish.
+        self.assertTrue(mock_nostr_run.called)
+        # Result is status_char ("E" for an encrypted message), not "W" or False.
+        self.assertIn(result, ("E", "N"))
 
 
 if __name__ == "__main__":
