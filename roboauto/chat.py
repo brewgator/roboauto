@@ -6,12 +6,12 @@
 
 import re
 
-from roboauto.logger import print_out, print_err
+from roboauto.logger import print_out, print_err, print_war
 from roboauto.date_utils import date_convert_time_zone_and_format_string
 from roboauto.utils import \
     json_loads, string_from_multiline_format, string_to_multiline_format, \
     input_ask, file_json_write
-from roboauto.order_local import order_robot_get_last_order_id
+from roboauto.order_local import order_robot_get_last_order_id, order_dic_from_robot_dir
 from roboauto.requests_api import \
     response_is_error, requests_api_chat_post, requests_api_chat
 from roboauto.robot import \
@@ -19,6 +19,7 @@ from roboauto.robot import \
     robot_get_peer_fingerprint, robot_input_from_argv, robot_var_from_dic
 from roboauto.gpg_key import \
     gpg_import_key, gpg_encrypt_sign_message, gpg_decrypt_check_message
+from roboauto.nostr import nostr_send_chat_message
 
 
 def messages_from_chat_response(robot_dic, chat_response_json):
@@ -194,7 +195,7 @@ def decrypted_messages_print(decrypted_messages):
 
 
 def robot_send_chat_message(robot_dic, message):
-    robot_name, _, robot_dir, token, _, token_base91, robot_url = robot_var_from_dic(robot_dic)
+    robot_name, _, robot_dir, token, coordinator, token_base91, robot_url = robot_var_from_dic(robot_dic)
 
     order_id = order_robot_get_last_order_id(robot_dic)
     if order_id is False:
@@ -241,6 +242,17 @@ def robot_send_chat_message(robot_dic, message):
         print_err("chat response is not json")
         return False
 
+    # Also publish via NIP-17 so v0.8.8+ buyers in Nostr/garageKey mode receive the message.
+    # The PGP message was already delivered above; a Nostr failure is non-fatal but reported.
+    order_dic = order_dic_from_robot_dir(robot_dir, order_id, error_print=False)
+    if order_dic is not None and order_dic is not False:
+        order_response_json = order_dic.get("order_response_json", {})
+        nostr_result = nostr_send_chat_message(
+            token, order_response_json, coordinator, order_id, message
+        )
+        if nostr_result is False:
+            return "W"
+
     return status_char
 
 
@@ -263,6 +275,9 @@ def robot_send_chat_message_argv(argv: list):
 
     status_char = robot_send_chat_message(robot_dic, message)
     if status_char is False:
+        return False
+    if status_char == "W":
+        print_war(f"{robot_name} message delivered via API but Nostr publish failed")
         return False
 
     print_out(f"{robot_name} message sent correctly")
