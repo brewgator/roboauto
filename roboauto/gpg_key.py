@@ -4,6 +4,8 @@
 
 # pylint: disable=C0116 missing-function-docstring
 
+import os
+
 import gnupg
 
 from roboauto.global_state import roboauto_state
@@ -13,9 +15,24 @@ from roboauto.utils import token_get_double_sha256
 
 
 def gpg_get():
+    # Fail closed: never fall back to ~/.gnupg or $GNUPGHOME.
+    # An empty or missing gnupg_home means roboauto has not been initialised;
+    # creating a GPG object with gnupghome="" silently drops --homedir and
+    # uses the process-default keyring, which may contain unrelated keys.
+    gnupg_home = roboauto_state["gnupg_home"]
+    if not gnupg_home:
+        raise RuntimeError(
+            "roboauto gnupg_home is not configured; "
+            "refusing to use the process-default GPG keyring"
+        )
+    if not os.path.isdir(gnupg_home):
+        raise RuntimeError(
+            f"roboauto gnupg_home does not exist or is not a directory: {gnupg_home}"
+        )
+
     if roboauto_state["gpg"] is None:
         roboauto_state["gpg"] = \
-            gnupg.GPG(gnupghome=roboauto_state["gnupg_home"], verbose=False)
+            gnupg.GPG(gnupghome=gnupg_home, verbose=False)
 
     return roboauto_state["gpg"]
 
@@ -125,8 +142,13 @@ def gpg_decrypt_check_message(
 def gpg_sign_message(message, fingerprint, passphrase=None, error_print=True):
     gpg = gpg_get()
 
+    # The "!" suffix forces GPG to use this exact key with no fallback.
+    # Without it, GnuPG >= 2.1 may silently sign with the first secret key
+    # it finds when the requested fingerprint is absent or ambiguous.
+    # "--default-key" is not set in the roboauto keyring; "!" is the
+    # portable, per-operation guard.
     signed_data = gpg.sign(
-        message, keyid=fingerprint, passphrase=passphrase,
+        message, keyid=fingerprint + "!", passphrase=passphrase,
         extra_args=["--digest-algo", "SHA512"]
     )
 
@@ -136,5 +158,22 @@ def gpg_sign_message(message, fingerprint, passphrase=None, error_print=True):
         return False
 
     signed_message = str(signed_data)
+    if not signed_message:
+        # Empty output means gpg exited with an error (key not found, etc.).
+        if error_print:
+            print_err("signing message: empty result")
+        return False
+
+    # Post-sign signer-fingerprint guard: verify locally that the signature
+    # was actually made by the intended key, not any other key in the keyring.
+    verify_result = gpg.verify(signed_message)
+    signer_fp = getattr(verify_result, "fingerprint", None)
+    if signer_fp is None or signer_fp.upper() != fingerprint.upper():
+        if error_print:
+            print_err(
+                f"signing message: signer fingerprint mismatch "
+                f"(signed by {signer_fp}, expected {fingerprint})"
+            )
+        return False
 
     return signed_message

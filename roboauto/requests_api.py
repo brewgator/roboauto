@@ -10,7 +10,7 @@ import requests
 import filelock
 
 from roboauto.logger import print_err
-from roboauto.utils import json_dumps, lock_file_name_get
+from roboauto.utils import json_dumps, json_loads, lock_file_name_get
 from roboauto.global_state import roboauto_options, roboauto_state
 
 
@@ -76,7 +76,7 @@ def requests_tor_response(
             return False
 
 
-def requests_tor(url, user, headers, data=None, options=None):
+def requests_tor(url, user, headers, data=None, data_fn=None, options=None):
     requests_options = {
         "until_true": True,
         "error_print": True,
@@ -99,8 +99,9 @@ def requests_tor(url, user, headers, data=None, options=None):
 
     if until_true:
         error_happened = False
+        current_data = data_fn() if data_fn is not None else data
         response = requests_tor_response(
-            url, user, timeout, headers, data, error_print=error_print
+            url, user, timeout, headers, current_data, error_print=error_print
         )
         request_failed = 0
         while response_is_error(response):
@@ -125,16 +126,18 @@ def requests_tor(url, user, headers, data=None, options=None):
                 return False
 
             time.sleep(roboauto_options["error_interval"])
+            current_data = data_fn() if data_fn is not None else data
             response = requests_tor_response(
-                url, user, timeout, headers, data, error_print=bool(error_print)
+                url, user, timeout, headers, current_data, error_print=bool(error_print)
             )
         if error_happened:
             if error_print is not False and error_print is not None:
                 print_err("requests success " + url, error=False, level=error_print)
         return response
     else:
+        current_data = data_fn() if data_fn is not None else data
         response = requests_tor_response(
-            url, user, timeout, headers, data, error_print=error_print
+            url, user, timeout, headers, current_data, error_print=error_print
         )
         if response_is_error(response):
             if error_print is not False and error_print is not None:
@@ -294,7 +297,7 @@ def requests_api_chat(
 
 def requests_api_post(
     token_base91, base_url, user, referer_path, url_path, data,
-    options=None
+    signature=None, signature_fn=None, options=None
 ):
     headers = {
         "User-Agent": roboauto_options["user_agent"],
@@ -311,6 +314,30 @@ def requests_api_post(
         "Sec-Fetch-Site": roboauto_state["fetch_site"]
     }
 
+    if signature_fn is not None:
+        # Timed actions: build a fresh-signed data payload on every attempt
+        # so each HTTP try carries a current timestamp.
+        base_data = data
+        def _fresh_data():
+            sig = signature_fn()
+            if sig is False:
+                return base_data
+            d = json_loads(base_data)
+            if d is not False:
+                d["signature"] = sig
+                return json_dumps(d)
+            return base_data
+        return requests_tor(
+            base_url + url_path, user, headers, data_fn=_fresh_data,
+            options=options
+        )
+
+    if signature is not None:
+        data_dict = json_loads(data)
+        if data_dict is not False:
+            data_dict["signature"] = signature
+            data = json_dumps(data_dict)
+
     return requests_tor(
         base_url + url_path, user, headers, data=data,
         options=options
@@ -319,7 +346,7 @@ def requests_api_post(
 
 def requests_api_make(
     token_base91, base_url, user, make_data,
-    options=None
+    signature=None, signature_fn=None, options=None
 ):
     referer_path = ""
     return requests_api_post(
@@ -327,7 +354,7 @@ def requests_api_make(
         base_url, user, referer_path,
         "/api/make/",
         make_data,
-        options=options
+        signature=signature, signature_fn=signature_fn, options=options
     )
 
 
@@ -370,7 +397,7 @@ def requests_api_reward(
 
 def requests_api_stealth(
     token_base91, base_url, user, wants_stealth,
-    options=None
+    signature=None, signature_fn=None, options=None
 ):
     return requests_api_post(
         token_base91, base_url, user,
@@ -379,12 +406,13 @@ def requests_api_stealth(
         json_dumps({
             "wantsStealth": wants_stealth
         }),
-        options=options
+        signature=signature, signature_fn=signature_fn, options=options
     )
 
 
 def requests_api_review(
-    token_base91, base_url, user, nostr_pubkey, options=None
+    token_base91, base_url, user, nostr_pubkey,
+    signature=None, options=None
 ):
     return requests_api_post(
         token_base91, base_url, user,
@@ -393,26 +421,26 @@ def requests_api_review(
         json_dumps({
             "pubkey": nostr_pubkey
         }),
-        options=options
+        signature=signature, options=options
     )
 
 
 def requests_api_order_post(
     token_base91, order_id, base_url, user, order_action,
-    options=None
+    signature=None, options=None
 ):
     return requests_api_post(
         token_base91, base_url, user,
         "/order/" + order_id,
         "/api/order/?order_id=" + order_id,
         order_action,
-        options=options
-)
+        signature=signature, options=options
+    )
 
 
 def requests_api_order_invoice(
     token_base91, order_id, base_url, user, signed_invoice, budget_ppm,
-    options=None
+    signature=None, options=None
 ):
     return requests_api_order_post(
         token_base91, order_id, base_url, user,
@@ -421,13 +449,13 @@ def requests_api_order_invoice(
             "invoice": signed_invoice,
             "routing_budget_ppm": budget_ppm
         }),
-        options=options
+        signature=signature, options=options
     )
 
 
 def requests_api_order_address(
     token_base91, order_id, base_url, user, signed_address, sat_per_vb,
-    options=None
+    signature=None, options=None
 ):
     return requests_api_order_post(
         token_base91, order_id, base_url, user,
@@ -436,13 +464,13 @@ def requests_api_order_address(
             "address": signed_address,
             "mining_fee_rate": sat_per_vb
         }),
-        options=options
+        signature=signature, options=options
     )
 
 
 def requests_api_order_rate(
     token_base91, order_id, base_url, user, rating,
-    options=None
+    signature=None, options=None
 ):
     return requests_api_order_post(
         token_base91, order_id, base_url, user,
@@ -450,12 +478,13 @@ def requests_api_order_rate(
             "action": "rate_platform",
             "rating": rating
         }),
-        options=options
+        signature=signature, options=options
     )
 
 
 def requests_api_order_submit_statement(
-    token_base91, order_id, base_url, user, statement, options=None
+    token_base91, order_id, base_url, user, statement,
+    signature=None, options=None
 ):
     return requests_api_order_post(
         token_base91, order_id, base_url, user,
@@ -463,13 +492,13 @@ def requests_api_order_submit_statement(
             "action": "submit_statement",
             "statement": statement
         }),
-        options=options
+        signature=signature, options=options
     )
 
 
 def requests_api_order_take(
     token_base91, order_id, base_url, user, take_amount=None,
-    options=None
+    signature=None, options=None
 ):
     data_json = {
         "action": "take"
@@ -482,24 +511,26 @@ def requests_api_order_take(
     return requests_api_order_post(
         token_base91, order_id, base_url, user,
         json_dumps(data_json),
-        options=options
+        signature=signature, options=options
     )
 
 
 def requests_api_order_pause(
-    token_base91, order_id, base_url, user, options=None
+    token_base91, order_id, base_url, user,
+    signature=None, options=None
 ):
     return requests_api_order_post(
         token_base91, order_id, base_url, user,
         json_dumps({
             "action": "pause"
         }),
-        options=options
+        signature=signature, options=options
     )
 
 
 def requests_api_order_cancel(
-    token_base91, order_id, base_url, user, cancel_status, options=None
+    token_base91, order_id, base_url, user, cancel_status,
+    signature=None, options=None
 ):
     return requests_api_order_post(
         token_base91, order_id, base_url, user,
@@ -507,41 +538,44 @@ def requests_api_order_cancel(
             "action": "cancel",
             "cancel_status": int(cancel_status)
         }),
-        options=options
+        signature=signature, options=options
     )
 
 
 def requests_api_order_confirm(
-    token_base91, order_id, base_url, user, options=None
+    token_base91, order_id, base_url, user,
+    signature=None, options=None
 ):
     return requests_api_order_post(
         token_base91, order_id, base_url, user,
         json_dumps({
             "action": "confirm"
         }),
-        options=options
+        signature=signature, options=options
     )
 
 
 def requests_api_order_undo_confirm(
-    token_base91, order_id, base_url, user, options=None
+    token_base91, order_id, base_url, user,
+    signature=None, options=None
 ):
     return requests_api_order_post(
         token_base91, order_id, base_url, user,
         json_dumps({
             "action": "undo_confirm"
         }),
-        options=options
+        signature=signature, options=options
     )
 
 
 def requests_api_order_dispute(
-    token_base91, order_id, base_url, user, options=None
+    token_base91, order_id, base_url, user,
+    signature=None, options=None
 ):
     return requests_api_order_post(
         token_base91, order_id, base_url, user,
         json_dumps({
             "action": "dispute"
         }),
-        options=options
+        signature=signature, options=options
     )

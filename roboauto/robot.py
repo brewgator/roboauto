@@ -24,7 +24,8 @@ from roboauto.utils import \
     roboauto_get_coordinator_from_argv, \
     token_get_base91, sha256_single, \
     dir_make_sure_exists, \
-    string_from_multiline_format, string_to_multiline_format
+    string_from_multiline_format, string_to_multiline_format, \
+    roboauto_get_short_alias, action_content_timed
 from roboauto.gpg_key import gpg_generate_robot, gpg_import_key, gpg_sign_message
 from roboauto.subprocess_commands import subprocess_generate_invoice
 from roboauto.nostr import nostr_pubkey_from_token
@@ -789,7 +790,7 @@ def robot_update_stealth_invoice_option_argv(argv):
     if robot_dic is False:
         return False
 
-    robot_name, _, _, _, _, token_base91, robot_url = robot_var_from_dic(robot_dic)
+    robot_name, _, robot_dir, token, coordinator, token_base91, robot_url = robot_var_from_dic(robot_dic)
 
     if len(argv) < 1:
         print_err("insert stealth invoice option")
@@ -805,8 +806,20 @@ def robot_update_stealth_invoice_option_argv(argv):
         print_err("stealth invoice option should be true/false")
         return False
 
+    short_alias = roboauto_get_short_alias(coordinator)
+    if short_alias is False:
+        return False
+    stealth_fingerprint = robot_get_current_fingerprint(robot_dir)
+    if stealth_fingerprint is False:
+        return False
+
+    def _stealth_signature_fn():
+        content = action_content_timed("stealth", short_alias)
+        return gpg_sign_message(content, stealth_fingerprint, passphrase=token)
+
     stealth_response_all = requests_api_stealth(
-        token_base91, robot_url, robot_name, wants_stealth_bool
+        token_base91, robot_url, robot_name, wants_stealth_bool,
+        signature_fn=_stealth_signature_fn
     )
     if response_is_error(stealth_response_all):
         return False

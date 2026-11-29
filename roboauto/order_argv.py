@@ -20,12 +20,14 @@ from roboauto.order_local import \
     order_data_from_order_user, order_dic_from_robot_dir
 from roboauto.robot import \
     robot_input_from_argv, robot_change_dir, robot_load_from_name, \
-    robot_var_from_dic
+    robot_var_from_dic, robot_get_current_fingerprint
 from roboauto.requests_api import \
     requests_api_review, response_is_error
 from roboauto.utils import \
     json_dumps, get_int, json_loads, input_ask, get_uint, \
-    file_json_read, file_json_write, file_remove, roboauto_get_coordinator
+    file_json_read, file_json_write, file_remove, roboauto_get_coordinator, \
+    action_content_review
+from roboauto.gpg_key import gpg_sign_message
 from roboauto.nostr import nostr_pubkey_from_token, nostr_create_publish_event
 
 
@@ -451,6 +453,15 @@ def order_nostr_rate_coordinator(argv):
 
     nostr_pubkey = nostr_pubkey_from_token(token)
 
+    review_content = action_content_review(nostr_pubkey)
+    review_fingerprint = robot_get_current_fingerprint(robot_dir)
+    if review_fingerprint is False:
+        return False
+    review_signature = gpg_sign_message(review_content, review_fingerprint, passphrase=token)
+    if review_signature is False:
+        print_err(f"{robot_name} {order_id} signing review")
+        return False
+
     coord = roboauto_get_coordinator(coord_nick)
     if coord is False:
         return False
@@ -465,7 +476,8 @@ def order_nostr_rate_coordinator(argv):
         return False
 
     coord_token_response = requests_api_review(
-        token_base91, robot_url, robot_name, nostr_pubkey
+        token_base91, robot_url, robot_name, nostr_pubkey,
+        signature=review_signature
     )
     if response_is_error(coord_token_response):
         print_err(f"{robot_name} {order_id} getting coordinator token")

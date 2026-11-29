@@ -27,7 +27,10 @@ from roboauto.requests_api import \
 from roboauto.utils import \
     json_dumps, string_is_false_none_null, file_is_executable, \
     json_loads, roboauto_get_coordinator_from_url, file_json_write, \
-    file_json_read, file_remove, bad_request_is_cancelled
+    file_json_read, file_remove, bad_request_is_cancelled, \
+    roboauto_get_short_alias, action_content_timed, action_content_order
+from roboauto.gpg_key import gpg_sign_message
+from roboauto.robot import robot_get_current_fingerprint
 from roboauto.subprocess_commands import subprocess_pay_invoice_and_check
 
 
@@ -66,6 +69,7 @@ def peer_nick_from_response(order_response_json):
 
 def order_requests_order_dic(
     robot_dic, order_id, order_function=None, take_amount=None,
+    take_signature=None,
     save_to_file=True, until_true=True, error_print_not_found_level=0, timeout=None
 ):
     """get the order_dic making a request to the coordinator
@@ -105,7 +109,7 @@ def order_requests_order_dic(
     else:
         order_response_all = order_function(
             token_base91, order_id, robot_url, robot_name, take_amount=take_amount,
-            options=requests_options
+            signature=take_signature, options=requests_options
         )
 
     if response_is_error(order_response_all):
@@ -231,7 +235,7 @@ def order_requests_order_dic(
 # As a maker if you cancel an order after you have locked your maker bond,
 # you are returned your bond.
 def robot_cancel_order(robot_dic):
-    robot_name, _, _, _, _, token_base91, robot_url = robot_var_from_dic(robot_dic)
+    robot_name, _, _, _, coordinator, token_base91, robot_url = robot_var_from_dic(robot_dic)
 
     if robot_dic["state"] != "active":
         print_err("robot %s is not in the active directory" % robot_name)
@@ -253,10 +257,23 @@ def robot_cancel_order(robot_dic):
         print_err("robot order %s %s is not public or paused" % (robot_name, order_id))
         return False
 
+    short_alias = roboauto_get_short_alias(coordinator)
+    if short_alias is False:
+        return False
+    cancel_content = action_content_order("cancel", order_id, short_alias)
+    cancel_fingerprint = robot_get_current_fingerprint(robot_dic["dir"])
+    if cancel_fingerprint is False:
+        return False
+    cancel_signature = gpg_sign_message(cancel_content, cancel_fingerprint, passphrase=robot_dic["token"])
+    if cancel_signature is False:
+        print_err(f"{robot_name} {order_id} signing cancel")
+        return False
+
     print_out("robot %s cancel order %s" % (robot_name, order_id))
 
     order_cancel_response_all = requests_api_order_cancel(
-        token_base91, order_id, robot_url, robot_name, status_id
+        token_base91, order_id, robot_url, robot_name, status_id,
+        signature=cancel_signature
     )
     if response_is_error(order_cancel_response_all):
         return False
@@ -313,11 +330,26 @@ def bond_order(robot_dic, order_id, taker=False, take_amount=None, use_node=True
 
     if taker is False:
         order_function = None
+        take_signature = None
     else:
         order_function = requests_api_order_take
+        short_alias = roboauto_get_short_alias(robot_dic["coordinator"])
+        if short_alias is False:
+            return False
+        content = action_content_order("take", order_id, short_alias)
+        fingerprint = robot_get_current_fingerprint(robot_dic["dir"])
+        if fingerprint is False:
+            return False
+        take_signature = gpg_sign_message(
+            content, fingerprint, passphrase=robot_dic["token"]
+        )
+        if take_signature is False:
+            print_err(f"{robot_name} {order_id} signing take")
+            return False
 
     order_dic = order_requests_order_dic(
-        robot_dic, order_id, order_function=order_function, take_amount=take_amount
+        robot_dic, order_id, order_function=order_function, take_amount=take_amount,
+        take_signature=take_signature
     )
     if order_dic is False or isinstance(order_dic, str):
         return False
@@ -401,7 +433,7 @@ def make_order(
     if check_change is true, change the order from data saved on disk
     return False if an error None if the requests was not made"""
 
-    robot_name, robot_state, robot_dir, _, coordinator, token_base91, robot_url = \
+    robot_name, robot_state, robot_dir, token, coordinator, token_base91, robot_url = \
         robot_var_from_dic(robot_dic)
 
     change_order_file = robot_dir + "/change-next-order"
@@ -503,8 +535,20 @@ def make_order(
         if make_data[key] is False or make_data[key] is None:
             del make_data[key]
 
+    short_alias = roboauto_get_short_alias(coordinator)
+    if short_alias is False:
+        return False
+    make_fingerprint = robot_get_current_fingerprint(robot_dir)
+    if make_fingerprint is False:
+        return False
+
+    def _make_signature_fn():
+        content = action_content_timed("make", short_alias)
+        return gpg_sign_message(content, make_fingerprint, passphrase=token)
+
     make_response_all = requests_api_make(
-        token_base91, robot_url, robot_name, make_data=json_dumps(make_data)
+        token_base91, robot_url, robot_name,
+        make_data=json_dumps(make_data), signature_fn=_make_signature_fn
     )
     if response_is_error(make_response_all):
         return False

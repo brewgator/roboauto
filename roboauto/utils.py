@@ -14,6 +14,7 @@ import random
 import secrets
 import hashlib
 import struct
+import time
 
 from roboauto.logger import print_out, print_err
 from roboauto.global_state import roboauto_options, roboauto_state
@@ -57,7 +58,34 @@ def roboauto_get_short_alias(coordinator):
         print_err(f"coordinator {coordinator} does not have short_alias")
         return False
 
+    # Guard: catch the common misconfiguration where short_alias was set to
+    # roboauto's internal coordinator code instead of the federation alias.
+    # The two must differ (internal codes are short abbreviations; federation
+    # aliases are readable names like the web client's shortAlias field).
+    if short_alias == coordinator:
+        print_err(
+            f"coordinator {coordinator}: short_alias equals the internal "
+            "coordinator code — set it to the federation alias instead "
+            "(the value shown as shortAlias in the RoboSats web client)"
+        )
+        return False
+
     return short_alias
+
+
+def action_content_timed(action, short_alias):
+    """Content string for timed actions: '{action}:{short_alias}:{unix_ts}'."""
+    return f"{action}:{short_alias}:{int(time.time())}"
+
+
+def action_content_order(action, order_id, short_alias):
+    """Content string for order actions: '{action}:{order_id}:{short_alias}'."""
+    return f"{action}:{order_id}:{short_alias}"
+
+
+def action_content_review(pubkey):
+    """Content string for the review action: 'review:{pubkey}'."""
+    return f"review:{pubkey}"
 
 
 def roboauto_get_coordinator_nostr_pubkey(coordinator):

@@ -11,7 +11,8 @@ from roboauto.utils import \
     print_out, print_err, get_uint, json_loads, json_dumps, \
     input_ask, file_write, file_read, arg_key_value_number, \
     invoice_get_correct_amount, is_float, file_is_executable, \
-    bad_request_is_cancelled
+    bad_request_is_cancelled, roboauto_get_short_alias, \
+    action_content_order
 from roboauto.robot import \
     robot_get_current_fingerprint, robot_var_from_dic, \
     robot_input_from_argv, robot_change_dir
@@ -119,7 +120,7 @@ def order_take_argv(argv):
 def order_buyer_update_data(
     robot_dic, data_string, data_var, extra_value
 ):
-    robot_name, _, robot_dir, token, _, token_base91, robot_url = robot_var_from_dic(robot_dic)
+    robot_name, _, robot_dir, token, coordinator, token_base91, robot_url = robot_var_from_dic(robot_dic)
 
     order_dic = order_requests_order_dic(robot_dic, order_id=False)
     if order_dic is False or isinstance(order_dic, str):
@@ -201,8 +202,20 @@ def order_buyer_update_data(
         print_err(f"signing {data_string}")
         return False
 
+    # action_name maps data_string to the API action field value
+    action_name = "update_invoice" if data_string == "invoice" else "update_address"
+    short_alias = roboauto_get_short_alias(coordinator)
+    if short_alias is False:
+        return False
+    action_content = action_content_order(action_name, order_id, short_alias)
+    action_signature = gpg_sign_message(action_content, fingerprint, passphrase=token)
+    if action_signature is False:
+        print_err(f"{robot_name} {order_id} signing {action_name}")
+        return False
+
     order_data_response_all = requests_api_order_function(
-        token_base91, order_id, robot_url, robot_name, signed_message, extra_value
+        token_base91, order_id, robot_url, robot_name, signed_message, extra_value,
+        signature=action_signature
     )
     if response_is_error(order_data_response_all):
         return False
@@ -342,7 +355,8 @@ def order_post_action_simple(
     robot_dic, order_post_function, is_wrong_status,
     string_error, string_success,
     extra_arg=None,
-    should_be_buyer=False, should_be_seller=False
+    should_be_buyer=False, should_be_seller=False,
+    action_name=None
 ):
     robot_name, _, _, _, _, token_base91, robot_url = robot_var_from_dic(robot_dic)
 
@@ -377,13 +391,31 @@ def order_post_action_simple(
     if order_post_function.__name__ == "requests_api_order_cancel":
         extra_arg = status_id
 
+    action_signature = None
+    if action_name is not None:
+        short_alias = roboauto_get_short_alias(robot_dic["coordinator"])
+        if short_alias is False:
+            return False
+        content = action_content_order(action_name, order_id, short_alias)
+        fingerprint = robot_get_current_fingerprint(robot_dic["dir"])
+        if fingerprint is False:
+            return False
+        action_signature = gpg_sign_message(
+            content, fingerprint, passphrase=robot_dic["token"]
+        )
+        if action_signature is False:
+            print_err(f"{robot_name} {order_id} signing {action_name}")
+            return False
+
     if extra_arg is False or extra_arg is None:
         order_post_response_all = order_post_function(
-            token_base91, order_id, robot_url, robot_name
+            token_base91, order_id, robot_url, robot_name,
+            signature=action_signature
         )
     else:
         order_post_response_all = order_post_function(
-            token_base91, order_id, robot_url, robot_name, extra_arg
+            token_base91, order_id, robot_url, robot_name, extra_arg,
+            signature=action_signature
         )
     if response_is_error(order_post_response_all):
         return False
@@ -418,7 +450,8 @@ def order_pause_toggle(robot_dic):
             not order_is_public(status_id) and \
             not order_is_paused(status_id),
         "is not public or paused",
-        "toggled pause"
+        "toggled pause",
+        action_name="pause"
     )
 
 
@@ -430,7 +463,8 @@ def order_collaborative_cancel(robot_dic):
             not order_is_waiting_buyer(status_id) and \
             not order_is_waiting_fiat_sent(status_id),
         "can not send collaborative cancel",
-        "collaborative cancel sent"
+        "collaborative cancel sent",
+        action_name="cancel"
     )
 
 
@@ -442,7 +476,8 @@ def order_send_confirm(robot_dic):
             not order_is_waiting_fiat_sent(status_id) and \
             not order_is_fiat_sent(status_id),
         "can not confirm payment",
-        "confirmation sent"
+        "confirmation sent",
+        action_name="confirm"
     )
 
 
@@ -454,7 +489,8 @@ def order_undo_confirm(robot_dic):
             not order_is_fiat_sent(status_id),
         "can not undo confirm payment",
         "confirmation undone",
-        should_be_buyer=True
+        should_be_buyer=True,
+        action_name="undo_confirm"
     )
 
 
@@ -466,7 +502,8 @@ def order_start_dispute(robot_dic):
             not order_is_waiting_fiat_sent(status_id) and \
             not order_is_fiat_sent(status_id),
         "can not start dispute",
-        "dispute started"
+        "dispute started",
+        action_name="dispute"
     )
 
 
@@ -480,7 +517,8 @@ def order_submit_statement(robot_dic, extra_arg):
             not order_is_in_dispute(status_id),
         "can not send dispute statement",
         "dispute statement submitted",
-        extra_arg=statement
+        extra_arg=statement,
+        action_name="submit_statement"
     )
 
 
@@ -494,7 +532,8 @@ def order_rate_coordinator(robot_dic, extra_arg):
             not order_is_sucessful(status_id),
         "is not sucessful",
         f"robosats rated {rating} stars",
-        extra_arg=rating
+        extra_arg=rating,
+        action_name="rate_platform"
     ) is False:
         return False
 
