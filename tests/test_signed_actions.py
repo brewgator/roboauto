@@ -20,16 +20,23 @@ Coverage:
   - Negative cases: tampered content, wrong hash algo, expired timestamp
   - short_alias config: quote-stripped and unquoted forms are identical
   - short_alias guard: alias == internal coordinator code raises error
+  - coordinator nostr_pubkey guard: absent/empty/malformed returns False with
+    a clear error; valid 64-char hex proceeds past the guard
 """
 
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from unittest.mock import MagicMock, patch
+
+# Stub nostr_sdk so roboauto.nostr can be imported in a test environment
+# where the nostr_sdk C extension is not installed.
+sys.modules.setdefault("nostr_sdk", MagicMock())
 
 import gnupg
 
@@ -536,6 +543,52 @@ class TestShortAliasConfig(unittest.TestCase):
     def test_coordinator_not_found_returns_false(self):
         with patch("roboauto.utils.roboauto_get_coordinator", return_value=False):
             self.assertIs(roboauto_get_short_alias("unknown"), False)
+
+
+# ---------------------------------------------------------------------------
+# Coordinator nostr_pubkey guard
+# ---------------------------------------------------------------------------
+
+class TestCoordinatorNostrPubkeyValidation(unittest.TestCase):
+    """nostr_send_chat_message must refuse with a clear error (return False)
+    when the coordinator nostr_pubkey is absent, empty, or not 64 lowercase hex chars.
+    Does not require GPG or a live Nostr relay.
+    """
+
+    def _send(self, pubkey_return, order_json=None):
+        if order_json is None:
+            order_json = {}
+        from roboauto.nostr import nostr_send_chat_message
+        with patch("roboauto.nostr.roboauto_get_coordinator_nostr_pubkey",
+                   return_value=pubkey_return):
+            return nostr_send_chat_message(
+                "token", order_json, "mycoord", "1", "hi"
+            )
+
+    def test_missing_nostr_pubkey_returns_false(self):
+        """When coordinator is not found (returns False), must return False."""
+        self.assertIs(self._send(False), False)
+
+    def test_empty_nostr_pubkey_returns_false(self):
+        """When nostr_pubkey is configured as empty string, must return False."""
+        self.assertIs(self._send(""), False)
+
+    def test_malformed_nostr_pubkey_uppercase_returns_false(self):
+        """Uppercase hex is not valid; must return False."""
+        self.assertIs(self._send("A" * 64), False)
+
+    def test_malformed_nostr_pubkey_short_returns_false(self):
+        """63-char hex string is not valid; must return False."""
+        self.assertIs(self._send("a" * 63), False)
+
+    def test_valid_nostr_pubkey_passes_guard(self):
+        """Valid 64-char lowercase hex passes the guard.
+
+        With an empty order dict the trade-party pubkeys are absent, which is the
+        pre-v0.8.8 path → returns None (Nostr not applicable), not False (error).
+        """
+        result = self._send("a" * 64, order_json={})
+        self.assertIsNone(result)
 
 
 if __name__ == "__main__":

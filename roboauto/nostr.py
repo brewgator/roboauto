@@ -6,6 +6,7 @@
 
 import datetime
 import asyncio
+import re
 from nostr_sdk import \
     PublicKey, SecretKey, Keys, ClientBuilder, Proxy, RelayUrl, \
     EventBuilder, Kind, Tag, Timestamp, nip17_make_private_msg
@@ -53,6 +54,23 @@ def nostr_send_chat_message(token, order_response_json, coordinator, order_id, m
     The v0.8.8 client derives the same path with a trailing slash (Coordinator.model.ts
     getRelayUrl() → url + '/relay/'); functionally equivalent for relay subscriptions.
     """
+    coord_nostr_pubkey = roboauto_get_coordinator_nostr_pubkey(coordinator)
+    if coord_nostr_pubkey is False:
+        # roboauto_get_coordinator_nostr_pubkey already printed an error.
+        return False
+    if not coord_nostr_pubkey:
+        print_err(
+            f"federation.{coordinator}.nostr_pubkey is empty; "
+            "set it to the coordinator's 64-char hex Nostr pubkey"
+        )
+        return False
+    if not re.fullmatch(r"[0-9a-f]{64}", coord_nostr_pubkey):
+        print_err(
+            f"federation.{coordinator}.nostr_pubkey is malformed "
+            f"({coord_nostr_pubkey!r}); expected 64 lowercase hex chars"
+        )
+        return False
+
     is_maker = order_response_json.get("is_maker", None)
     maker_nostr_pubkey = order_response_json.get("maker_nostr_pubkey") or ""
     taker_nostr_pubkey = order_response_json.get("taker_nostr_pubkey") or ""
