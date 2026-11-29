@@ -22,6 +22,9 @@ Coverage:
   - short_alias guard: alias == internal coordinator code raises error
   - coordinator nostr_pubkey guard: absent/empty/malformed returns False with
     a clear error; valid 64-char hex proceeds past the guard
+  - gnupg_home permissions: unreadable/unwritable homedir raises RuntimeError
+  - data_fn abort: requests_tor returns False without sending when data_fn()
+    returns False (signing failed); no unsigned request ever reaches the server
 """
 
 import os
@@ -160,6 +163,25 @@ class TestTimedRetryFreshData(unittest.TestCase):
         self.assertEqual(c2, "make:coord:1000060")
         self.assertNotEqual(c1, c2)
 
+    def test_data_fn_returning_false_aborts_before_send(self):
+        """When data_fn() returns False, requests_tor must return False without
+        sending any HTTP request — no unsigned payload must reach the server."""
+        from roboauto.requests_api import requests_tor
+
+        with patch("roboauto.requests_api.requests_tor_response") as mock_rtr, \
+             patch.dict("roboauto.requests_api.roboauto_options",
+                        {"requests_timeout": 5, "error_interval": 0}), \
+             patch.dict("roboauto.requests_api.roboauto_state",
+                        {"requests_max_retries": 5}), \
+             patch("roboauto.requests_api.time"):
+            result = requests_tor(
+                "http://127.0.0.1/test", "u", {}, data_fn=lambda: False
+            )
+
+        self.assertIs(result, False,
+                      "requests_tor must return False when data_fn() returns False")
+        mock_rtr.assert_not_called()
+
     def test_data_fn_called_per_attempt_in_requests_tor(self):
         """requests_tor calls data_fn() before every HTTP attempt, not just the first."""
         from roboauto.requests_api import requests_tor
@@ -240,6 +262,21 @@ class TestGnupgHomeSafety(unittest.TestCase):
         finally:
             self._restore_gnupg_home(old_home, old_gpg)
 
+    @unittest.skipIf(os.getuid() == 0, "chmod 000 is not enforced when running as root")
+    def test_unreadable_gnupg_home_raises(self):
+        """gpg_get() must raise RuntimeError when gnupg_home exists but is not accessible."""
+        tmp = tempfile.mkdtemp(prefix="roboauto_test_noaccess_")
+        old_home, old_gpg = self._swap_gnupg_home(tmp)
+        try:
+            os.chmod(tmp, 0o000)
+            with self.assertRaises(RuntimeError) as ctx:
+                gpg_get()
+            self.assertIn("not readable", str(ctx.exception))
+        finally:
+            os.chmod(tmp, 0o700)  # restore perms before rmdir
+            self._restore_gnupg_home(old_home, old_gpg)
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_unrelated_key_in_home_not_used(self):
         """Even when HOME/.gnupg contains an unrelated key, roboauto signs with its own."""
         # Build an "alien" keyring (simulates a hostile ~/.gnupg).
@@ -304,6 +341,7 @@ class TestSignerFingerprintGuard(unittest.TestCase):
     _tmp_dir = None
     _orig_gnupg_home = None
     _orig_gpg = None
+    _fp_alien = None
     _fp_a = None
     _fp_b = None
 
@@ -314,7 +352,11 @@ class TestSignerFingerprintGuard(unittest.TestCase):
         cls._orig_gpg        = roboauto_state["gpg"]
         roboauto_state["gnupg_home"] = cls._tmp_dir
         roboauto_state["gpg"]        = None
-        # Two distinct robot keys in the same keyring.
+        # Alien key is inserted first so it is the keyring's natural "default".
+        # It must NEVER appear as signer for A or B, proving the "!" suffix and
+        # post-sign fingerprint check both hold even with a default key present.
+        cls._fp_alien, _, _ = gpg_generate_robot(_TOKEN_ALIEN)
+        # Then the two robot keys.
         cls._fp_a, _, _ = gpg_generate_robot(_TOKEN_A)
         cls._fp_b, _, _ = gpg_generate_robot(_TOKEN_B)
 
@@ -328,7 +370,7 @@ class TestSignerFingerprintGuard(unittest.TestCase):
         return gnupg.GPG(gnupghome=self._tmp_dir, verbose=False)
 
     def test_fp_a_signs_as_fp_a_not_fp_b(self):
-        """With two keys present, signing with robot A's fingerprint uses A's key."""
+        """With alien+A+B in keyring, signing with A uses A's key, never the alien default."""
         content = action_content_order("confirm", "1", "coord")
         signed  = gpg_sign_message(content, self._fp_a, passphrase=_TOKEN_A)
 
@@ -344,9 +386,13 @@ class TestSignerFingerprintGuard(unittest.TestCase):
             verified.fingerprint.upper(), self._fp_b.upper(),
             "robot B's key must never appear as signer for robot A's request"
         )
+        self.assertNotEqual(
+            verified.fingerprint.upper(), self._fp_alien.upper(),
+            "alien (default) key must never appear as signer for robot A's request"
+        )
 
     def test_fp_b_signs_as_fp_b_not_fp_a(self):
-        """With two keys present, signing with robot B's fingerprint uses B's key."""
+        """With alien+A+B in keyring, signing with B uses B's key, never the alien default."""
         content = action_content_order("pause", "2", "coord")
         signed  = gpg_sign_message(content, self._fp_b, passphrase=_TOKEN_B)
 
@@ -355,6 +401,10 @@ class TestSignerFingerprintGuard(unittest.TestCase):
         self.assertTrue(verified.valid)
         self.assertEqual(verified.fingerprint.upper(), self._fp_b.upper())
         self.assertNotEqual(verified.fingerprint.upper(), self._fp_a.upper())
+        self.assertNotEqual(
+            verified.fingerprint.upper(), self._fp_alien.upper(),
+            "alien (default) key must never appear as signer for robot B's request"
+        )
 
     def test_fingerprint_not_in_keyring_returns_false(self):
         """Signing with a fingerprint absent from the keyring must return False.

@@ -29,6 +29,10 @@ def gpg_get():
         raise RuntimeError(
             f"roboauto gnupg_home does not exist or is not a directory: {gnupg_home}"
         )
+    if not os.access(gnupg_home, os.R_OK | os.W_OK):
+        raise RuntimeError(
+            f"roboauto gnupg_home is not readable or writable by this process: {gnupg_home}"
+        )
 
     if roboauto_state["gpg"] is None:
         roboauto_state["gpg"] = \

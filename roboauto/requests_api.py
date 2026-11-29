@@ -100,6 +100,8 @@ def requests_tor(url, user, headers, data=None, data_fn=None, options=None):
     if until_true:
         error_happened = False
         current_data = data_fn() if data_fn is not None else data
+        if current_data is False:
+            return False
         response = requests_tor_response(
             url, user, timeout, headers, current_data, error_print=error_print
         )
@@ -127,6 +129,8 @@ def requests_tor(url, user, headers, data=None, data_fn=None, options=None):
 
             time.sleep(roboauto_options["error_interval"])
             current_data = data_fn() if data_fn is not None else data
+            if current_data is False:
+                return False
             response = requests_tor_response(
                 url, user, timeout, headers, current_data, error_print=bool(error_print)
             )
@@ -136,6 +140,8 @@ def requests_tor(url, user, headers, data=None, data_fn=None, options=None):
         return response
     else:
         current_data = data_fn() if data_fn is not None else data
+        if current_data is False:
+            return False
         response = requests_tor_response(
             url, user, timeout, headers, current_data, error_print=error_print
         )
@@ -321,7 +327,9 @@ def requests_api_post(
         def _fresh_data():
             sig = signature_fn()
             if sig is False:
-                return base_data
+                # Signing failed; return False so requests_tor aborts rather
+                # than forwarding an unsigned payload to the server.
+                return False
             d = json_loads(base_data)
             if d is not False:
                 d["signature"] = sig
