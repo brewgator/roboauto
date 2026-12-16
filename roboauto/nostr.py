@@ -14,7 +14,8 @@ from nostr_sdk import \
 from roboauto.logger import print_out, print_err
 from roboauto.utils import \
     roboauto_options, sha512_sha256, \
-    roboauto_get_coordinator_url, roboauto_get_coordinator_nostr_pubkey
+    roboauto_get_coordinator_url, roboauto_get_coordinator_nostr_pubkey, \
+    roboauto_get_short_alias
 from roboauto.date_utils import get_current_timestamp
 
 
@@ -78,6 +79,10 @@ def nostr_send_chat_message(token, order_response_json, coordinator, order_id, m
     if not maker_nostr_pubkey or not taker_nostr_pubkey:
         return None  # Pre-v0.8.8 coordinator; Nostr not in use. Skip silently.
 
+    short_alias = roboauto_get_short_alias(coordinator)
+    if short_alias is False:
+        return False
+
     own_nostr_pubkey = nostr_pubkey_from_token(token)
     expected_own_pubkey = maker_nostr_pubkey if is_maker else taker_nostr_pubkey
     peer_nostr_pubkey = taker_nostr_pubkey if is_maker else maker_nostr_pubkey
@@ -115,7 +120,7 @@ def nostr_send_chat_message(token, order_response_json, coordinator, order_id, m
         # Peer copy: gift-wrapped for peer; inner rumor carries own p-tag so the
         # peer's client can verify both parties' pubkeys are in the order's set.
         peer_extra_tags = [
-            Tag.parse(["order_id", f"{coordinator}/{order_id}"]),
+            Tag.parse(["order_id", f"{short_alias}/{order_id}"]),
             Tag.parse(["p", own_nostr_pubkey, relay_url]),
         ]
         peer_event = nip17_make_private_msg(
@@ -128,7 +133,7 @@ def nostr_send_chat_message(token, order_response_json, coordinator, order_id, m
 
         # Self copy: gift-wrapped for ourselves so our own client sees the sent message.
         own_extra_tags = [
-            Tag.parse(["order_id", f"{coordinator}/{order_id}"]),
+            Tag.parse(["order_id", f"{short_alias}/{order_id}"]),
             Tag.parse(["p", peer_nostr_pubkey, relay_url]),
         ]
         own_event = nip17_make_private_msg(

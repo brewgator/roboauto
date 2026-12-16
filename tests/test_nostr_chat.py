@@ -14,7 +14,7 @@ Tests cover:
 
 import json
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch, MagicMock, AsyncMock
 
 from nostr_sdk import Keys, PublicKey, SecretKey, Tag, nip17_make_private_msg, UnwrappedGift
 
@@ -136,7 +136,11 @@ class TestNostrSendChatMessageLogic(unittest.TestCase):
         roboauto_options["tor_port"] = 9050
         roboauto_options["requests_timeout"] = 10
         roboauto_options["federation"] = {
-            "testcoord": {"url": "http://testcoord.i2p", "nostr_pubkey": "aa" * 32}
+            "testcoord": {
+                "url": "http://testcoord.i2p",
+                "nostr_pubkey": "aa" * 32,
+                "short_alias": "testcoordination",
+            }
         }
 
     def tearDown(self):
@@ -221,7 +225,11 @@ class TestRefetchStaleOrder(unittest.TestCase):
         roboauto_options["tor_port"] = 9050
         roboauto_options["requests_timeout"] = 10
         roboauto_options["federation"] = {
-            "testcoord": {"url": "http://testcoord.i2p", "nostr_pubkey": "aa" * 32}
+            "testcoord": {
+                "url": "http://testcoord.i2p",
+                "nostr_pubkey": "aa" * 32,
+                "short_alias": "testcoordination",
+            }
         }
 
     def tearDown(self):
@@ -295,6 +303,68 @@ class TestRefetchStaleOrder(unittest.TestCase):
         self.assertTrue(mock_nostr_run.called)
         # Result is status_char ("E" for an encrypted message), not "W" or False.
         self.assertIn(result, ("E", "N"))
+
+
+class TestOrderIdTagUsesShortAlias(unittest.TestCase):
+    """Regression: order_id tag must use short_alias, not the config key."""
+
+    def setUp(self):
+        self._saved = {k: roboauto_options.get(k) for k in
+                       ("tor_host", "tor_port", "requests_timeout", "federation")}
+        roboauto_options["tor_host"] = "127.0.0.1"
+        roboauto_options["tor_port"] = 9050
+        roboauto_options["requests_timeout"] = 10
+        # config key "frp" differs from short_alias "freeport" — mirrors the real
+        # FreePort coordinator setup that exposed the bug.
+        roboauto_options["federation"] = {
+            "frp": {
+                "url": "http://freeport.i2p",
+                "nostr_pubkey": "bb" * 32,
+                "short_alias": "freeport",
+            }
+        }
+
+    def tearDown(self):
+        roboauto_options.update(self._saved)
+
+    def test_both_events_carry_short_alias_order_id(self):
+        """Both peer copy and self copy must have order_id == 'freeport/123', not 'frp/123'."""
+        token, order = _make_token_and_order(is_maker=True)
+        # Rekey the order pubkeys under the "frp" coordinator's nostr_pubkey slot —
+        # the order dict is coordinator-agnostic, so this just works.
+
+        captured_calls = []
+
+        def fake_nip17(keys, receiver, content, rumor_extra_tags=None):
+            captured_calls.append(list(rumor_extra_tags) if rumor_extra_tags else [])
+            return MagicMock()
+
+        mock_client = AsyncMock()
+        mock_client.try_connect.return_value = MagicMock(failed={})
+        mock_client.send_event.return_value = MagicMock(failed={})
+
+        with patch("roboauto.nostr.nip17_make_private_msg", side_effect=fake_nip17), \
+             patch("roboauto.nostr.ClientBuilder") as mock_builder:
+            mock_builder.return_value.proxy.return_value.build.return_value = mock_client
+
+            result = nostr_send_chat_message(token, order, "frp", "123", "pay me")
+
+        self.assertTrue(result)
+        # nip17_make_private_msg must have been called twice (peer + self copy).
+        self.assertEqual(len(captured_calls), 2, "expected two nip17 calls (peer + self)")
+
+        for i, call_tags in enumerate(captured_calls):
+            order_id_values = [
+                tag.to_vec()[1] for tag in call_tags
+                if tag.to_vec()[0] == "order_id"
+            ]
+            self.assertEqual(len(order_id_values), 1,
+                             f"call {i}: expected exactly one order_id tag")
+            self.assertEqual(
+                order_id_values[0], "freeport/123",
+                f"call {i}: got {order_id_values[0]!r}, want 'freeport/123' — "
+                "config key 'frp' must NOT appear in the order_id tag"
+            )
 
 
 if __name__ == "__main__":
